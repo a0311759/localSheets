@@ -1,3 +1,4 @@
+
 /* Robust Zero-Dependency Offline CFBF (OLE2) + BIFF8 (.xls) Reader & Writer */
 window.Biff8 = (() => {
   const SECTOR = 512;

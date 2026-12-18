@@ -1,5 +1,4 @@
-
-/* Segment 2: Multi-Line Safe Clipboard Copy/Paste + Offline .XLSX / .CSV Import & Export */
+/* Segment 2: Multi-Line Safe Clipboard Copy/Paste + Offline .XLSX / .ODS / .CSV / .TSV / .JSON / .HTML Import & Export */
 (() => {
   const app = window.GridApp;
   const {
@@ -194,6 +193,61 @@
     notify(`Exported ${name}`);
   }
 
+  function exportTsv() {
+    const sheet = getActiveSheet();
+    const lines = [];
+    for (let r = 0; r < sheet.rows; r++) {
+      const rowVals = [];
+      let hasData = false;
+      for (let c = 0; c < sheet.cols; c++) {
+        const val = String(evalCell(sheet, r, c));
+        if (val !== "") hasData = true;
+        rowVals.push(formatDelimitedCell(val, "\t"));
+      }
+      if (hasData) lines.push(rowVals.join("\t"));
+    }
+    const name = `${state.workbook.name || "spreadsheet"}_${sheet.title}.tsv`;
+    triggerDownload(new Blob([lines.join("\n")], { type: "text/tab-separated-values;charset=utf-8" }), name);
+    notify(`Exported ${name}`);
+  }
+
+  function exportJson() {
+    const sheet = getActiveSheet();
+    const rows = [];
+    for (let r = 0; r < sheet.rows; r++) {
+      const rowArr = [];
+      let hasData = false;
+      for (let c = 0; c < sheet.cols; c++) {
+        const val = evalCell(sheet, r, c);
+        if (val !== "") hasData = true;
+        rowArr.push(val);
+      }
+      if (hasData) rows.push(rowArr);
+    }
+    const name = `${state.workbook.name || "spreadsheet"}_${sheet.title}.json`;
+    triggerDownload(new Blob([JSON.stringify(rows, null, 2)], { type: "application/json;charset=utf-8" }), name);
+    notify(`Exported ${name}`);
+  }
+
+  function exportHtml() {
+    const sheet = getActiveSheet();
+    let trs = "";
+    for (let r = 0; r < sheet.rows; r++) {
+      let tds = "";
+      let hasData = false;
+      for (let c = 0; c < sheet.cols; c++) {
+        const val = String(evalCell(sheet, r, c));
+        if (val !== "") hasData = true;
+        tds += `<td>${escXml(val).replace(/\n/g, "<br>")}</td>`;
+      }
+      if (hasData) trs += `<tr>${tds}</tr>\n`;
+    }
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escXml(sheet.title)}</title></head><body><table border="1" cellspacing="0" cellpadding="4">${trs}</table></body></html>`;
+    const name = `${state.workbook.name || "spreadsheet"}_${sheet.title}.html`;
+    triggerDownload(new Blob([html], { type: "text/html;charset=utf-8" }), name);
+    notify(`Exported ${name}`);
+  }
+
   function buildStoreZip(files, mime) {
     const crcTable = new Uint32Array(256);
     for (let i = 0; i < 256; i++) {
@@ -252,6 +306,36 @@
     ev.setUint32(16, offset, true);
 
     return new Blob([...parts, ...central, eocd], { type: mime });
+  }
+
+  function exportOds() {
+    const tablesXml = state.workbook.sheets.map(s => {
+      let rowsXml = "";
+      for (let r = 0; r < s.rows; r++) {
+        let cellsXml = "";
+        let hasData = false;
+        for (let c = 0; c < s.cols; c++) {
+          const val = evalCell(s, r, c);
+          if (val !== "") hasData = true;
+          if (typeof val === "number") {
+            cellsXml += `<table:table-cell office:value-type="float" office:value="${val}"><text:p>${val}</text:p></table:table-cell>`;
+          } else {
+            cellsXml += `<table:table-cell office:value-type="string"><text:p>${escXml(val)}</text:p></table:table-cell>`;
+          }
+        }
+        if (hasData) rowsXml += `<table:table-row>${cellsXml}</table:table-row>`;
+      }
+      return `<table:table table:name="${escXml(s.title)}">${rowsXml}</table:table>`;
+    }).join("");
+
+    const zipFiles = [
+      { name: "mimetype", data: "application/vnd.oasis.opendocument.spreadsheet" },
+      { name: "META-INF/manifest.xml", data: `<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>` },
+      { name: "content.xml", data: `<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.2"><office:body><office:spreadsheet>${tablesXml}</office:spreadsheet></office:body></office:document-content>` }
+    ];
+    const name = `${state.workbook.name || "spreadsheet"}.ods`;
+    triggerDownload(buildStoreZip(zipFiles, "application/vnd.oasis.opendocument.spreadsheet"), name);
+    notify(`Exported ${name}`);
   }
 
   function exportXlsx() {
@@ -436,6 +520,33 @@
       if (/\.xlsx$/i.test(file.name)) {
         await importXlsx(new Uint8Array(await file.arrayBuffer()));
         state.workbook.name = base;
+      } else if (/\.json$/i.test(file.name)) {
+        const data = JSON.parse(await file.text());
+        const sh = createSheetObj(base.slice(0, 20) || "Imported", 40, 10);
+        if (Array.isArray(data)) {
+          data.slice(0, MAX_ROWS).forEach((row, r) => {
+            const vals = Array.isArray(row) ? row : Object.values(row);
+            sh.cols = Math.min(MAX_COLS, Math.max(sh.cols, vals.length));
+            vals.slice(0, MAX_COLS).forEach((v, c) => {
+              if (v !== "" && v !== null && v !== undefined) sh.cells[`${r},${c}`] = String(v);
+            });
+          });
+        }
+        state.workbook.sheets.push(sh);
+        state.workbook.activeSheetId = sh.id;
+      } else if (/\.html?$/i.test(file.name)) {
+        const doc = new DOMParser().parseFromString(await file.text(), "text/html");
+        const sh = createSheetObj(base.slice(0, 20) || "Imported", 40, 10);
+        [...doc.querySelectorAll("tr")].slice(0, MAX_ROWS).forEach((tr, r) => {
+          const cells = [...tr.querySelectorAll("th,td")];
+          sh.cols = Math.min(MAX_COLS, Math.max(sh.cols, cells.length));
+          cells.slice(0, MAX_COLS).forEach((cell, c) => {
+            const t = (cell.textContent || "").trim();
+            if (t !== "") sh.cells[`${r},${c}`] = t;
+          });
+        });
+        state.workbook.sheets.push(sh);
+        state.workbook.activeSheetId = sh.id;
       } else {
         const text = await file.text();
         const sh = parseCsvToSheet(text, base.slice(0, 20) || "Imported");
@@ -458,4 +569,8 @@
   app.pasteClipboard = pasteClipboard;
   app.exportXlsx = exportXlsx;
   app.exportCsv = exportCsv;
+  app.exportTsv = exportTsv;
+  app.exportOds = exportOds;
+  app.exportJson = exportJson;
+  app.exportHtml = exportHtml;
 })();

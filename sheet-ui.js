@@ -614,8 +614,8 @@
 
     const maxR = Math.max(parsed.start.r, parsed.end.r);
     const maxC = Math.max(parsed.start.c, parsed.end.c);
-    if (maxR >= sheet.rows) sheet.rows = Math.min(MAX_ROWS, maxR + 5);
-    if (maxC >= sheet.cols) sheet.cols = Math.min(MAX_COLS, maxC + 2);
+    if (maxR >= sheet.rows) sheet.rows = maxR + 5;
+    if (maxC >= sheet.cols) sheet.cols = maxC + 2;
 
     state.anchorRow = Math.min(sheet.rows - 1, parsed.start.r);
     state.anchorCol = Math.min(sheet.cols - 1, parsed.start.c);
@@ -1350,9 +1350,11 @@
   }
 
   document.getElementById("dlXlsxBtn").addEventListener("click", () => { commitCellEditor(); app.exportXlsx(); });
+  document.getElementById("dlXlsBtn").addEventListener("click", () => { commitCellEditor(); app.exportXls(); });
+  document.getElementById("dlXmlBtn").addEventListener("click", () => { commitCellEditor(); app.exportXml(); });
+  document.getElementById("dlOdsBtn").addEventListener("click", () => { commitCellEditor(); app.exportOds(); });
   document.getElementById("dlCsvBtn").addEventListener("click", () => { commitCellEditor(); app.exportCsv(); });
   document.getElementById("dlTsvBtn").addEventListener("click", () => { commitCellEditor(); app.exportTsv(); });
-  document.getElementById("dlOdsBtn").addEventListener("click", () => { commitCellEditor(); app.exportOds(); });
   document.getElementById("dlJsonBtn").addEventListener("click", () => { commitCellEditor(); app.exportJson(); });
   document.getElementById("dlHtmlBtn").addEventListener("click", () => { commitCellEditor(); app.exportHtml(); });
   document.getElementById("undoBtn").addEventListener("click", () => { commitCellEditor(); undo(); });
@@ -1363,8 +1365,7 @@
   document.getElementById("addRowBtn").addEventListener("click", () => {
     commitCellEditor();
     const sh = getActiveSheet();
-    if (sh.rows >= MAX_ROWS) return notify(`Max ${MAX_ROWS} rows`, true);
-    sh.rows = Math.min(MAX_ROWS, sh.rows + 10);
+    sh.rows += 10;
     persistSession();
     renderGrid(true);
   });
@@ -1372,8 +1373,7 @@
   document.getElementById("addColBtn").addEventListener("click", () => {
     commitCellEditor();
     const sh = getActiveSheet();
-    if (sh.cols >= MAX_COLS) return notify("Max 26 columns (A–Z)", true);
-    sh.cols = Math.min(MAX_COLS, sh.cols + 4);
+    sh.cols += 4;
     persistSession();
     renderGrid(true);
   });

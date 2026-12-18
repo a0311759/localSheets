@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -554,12 +555,16 @@
   <!-- Action Buttons Row Below Top Bar -->
   <div class="action-bar">
     <div class="header-actions">
-      <label class="pill-btn" style="cursor:pointer;" title="Upload .XLSX or .CSV">
+      <label class="pill-btn" style="cursor:pointer;" title="Upload Spreadsheet (.XLSX, .ODS, .CSV, .TSV, .JSON, .HTML, .TXT)">
         Upload
-        <input type="file" id="uploadInput" accept=".xlsx,.csv,.tsv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+        <input type="file" id="uploadInput" accept=".xlsx,.csv,.tsv,.txt,.ods,.json,.xml,.html,.htm,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.oasis.opendocument.spreadsheet" hidden>
       </label>
       <button type="button" class="pill-btn primary" id="dlXlsxBtn" title="Download .XLSX (Ctrl+S)">.XLSX</button>
       <button type="button" class="pill-btn" id="dlCsvBtn" title="Download active sheet as .CSV">.CSV</button>
+      <button type="button" class="pill-btn" id="dlTsvBtn" title="Download active sheet as .TSV">.TSV</button>
+      <button type="button" class="pill-btn" id="dlOdsBtn" title="Download as .ODS (LibreOffice / OpenDocument)">.ODS</button>
+      <button type="button" class="pill-btn" id="dlJsonBtn" title="Download active sheet as .JSON">.JSON</button>
+      <button type="button" class="pill-btn" id="dlHtmlBtn" title="Download active sheet as .HTML table">.HTML</button>
       <a class="pill-btn docs-btn" id="docsLink" href="docs.html" title="Open shortcuts & usage guide">Docs</a>
     </div>
     <span class="ram-pill" id="memBadge">0 KB / 1.5 MB</span>

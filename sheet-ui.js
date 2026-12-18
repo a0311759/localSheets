@@ -1,3 +1,4 @@
+
 /* Segment 3: Multi-Line Editor (Ctrl+Enter New Line), Row/Col Resizers & 60fps Touch Selection */
 (() => {
   const app = window.GridApp;
@@ -55,6 +56,7 @@
   // Unified Pointer Drag & Resize State
   let activePointerId = null;
   let dragMode = null; // "row" | "col" | "handle" | "cells" | "resize-col" | "resize-row" | null
+  let lastPointerType = "touch";
   let dragMoved = false;
   let lastPointerX = 0;
   let lastPointerY = 0;
@@ -804,6 +806,7 @@
 
   // Grid Body Pointer Down (Row Resizer + Row Header Selection + Cell Drag)
   gridBody.addEventListener("pointerdown", (e) => {
+    lastPointerType = e.pointerType;
     if (e.button !== 0 && e.pointerType === "mouse") return;
 
     const rowResizer = e.target.closest(".row-resizer");
@@ -861,12 +864,20 @@
     }
   });
 
+  // Double-click — Auto-fit row resizer OR open cell editor on laptop
   gridBody.addEventListener("dblclick", (e) => {
     const rowResizer = e.target.closest(".row-resizer");
     if (rowResizer) {
       e.preventDefault();
       autoFitRow(Number(rowResizer.dataset.resizeRow));
+      return;
     }
+    const td = e.target.closest("td[data-r]");
+    if (!td) return;
+    const r = Number(td.dataset.r);
+    const c = Number(td.dataset.c);
+    setSingleCell(r, c, false);
+    openCellEditor(r, c);
   });
 
   window.addEventListener("pointermove", (e) => {
@@ -886,7 +897,7 @@
     if (e.pointerId === activePointerId) endPointerDrag();
   });
 
-  // Cell Click — Opens Multi-Line Floating Editor & Mobile Keyboard
+  // Cell Click — Laptop: select only | Mobile/Touch: select & open editor immediately
   gridBody.addEventListener("click", (e) => {
     if (dragMoved) {
       dragMoved = false;
@@ -899,7 +910,10 @@
     const r = Number(td.dataset.r);
     const c = Number(td.dataset.c);
     setSingleCell(r, c, false);
-    openCellEditor(r, c);
+
+    if (lastPointerType !== "mouse") {
+      openCellEditor(r, c);
+    }
   });
 
   cellRefEl.addEventListener("click", promptAndSelectRange);
@@ -1337,6 +1351,10 @@
 
   document.getElementById("dlXlsxBtn").addEventListener("click", () => { commitCellEditor(); app.exportXlsx(); });
   document.getElementById("dlCsvBtn").addEventListener("click", () => { commitCellEditor(); app.exportCsv(); });
+  document.getElementById("dlTsvBtn").addEventListener("click", () => { commitCellEditor(); app.exportTsv(); });
+  document.getElementById("dlOdsBtn").addEventListener("click", () => { commitCellEditor(); app.exportOds(); });
+  document.getElementById("dlJsonBtn").addEventListener("click", () => { commitCellEditor(); app.exportJson(); });
+  document.getElementById("dlHtmlBtn").addEventListener("click", () => { commitCellEditor(); app.exportHtml(); });
   document.getElementById("undoBtn").addEventListener("click", () => { commitCellEditor(); undo(); });
   document.getElementById("redoBtn").addEventListener("click", () => { commitCellEditor(); redo(); });
   document.getElementById("boldBtn").addEventListener("click", toggleRangeBold);

@@ -1235,10 +1235,13 @@
     }
   });
 
-  // Bottom Shortcut Bar Buttons
-  const bindBtn = (id, fn) => { document.getElementById(id).addEventListener("click", fn); };
+  // Safe Click Binding Helper (prevents missing button IDs from stopping grid render)
+  const bindClick = (id, fn) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("click", fn);
+  };
 
-  bindBtn("vCtrl", () => {
+  bindClick("vCtrl", () => {
     const now = Date.now();
     const wasJustEditing = lastEditSnapshot && (now - lastEditSnapshot.time) < 400;
 
@@ -1265,9 +1268,9 @@
     state.lastCtrlTap = now;
   });
 
-  bindBtn("vEsc", handleEsc);
+  bindClick("vEsc", handleEsc);
 
-  bindBtn("vNewLine", () => {
+  bindClick("vNewLine", () => {
     const now = Date.now();
     const sh = getActiveSheet();
     const useSnap = lastEditSnapshot && (now - lastEditSnapshot.time) < 400;
@@ -1280,26 +1283,26 @@
     openCellEditor(r, c, nextVal, true, start + 1);
   });
 
-  bindBtn("vRange", () => {
+  bindClick("vRange", () => {
     const next = !state.rangeMode;
     setRangeMode(next);
     if (next) notify("Range ON — drag across cells or rows");
   });
-  bindBtn("vSelectBox", promptAndSelectRange);
-  bindBtn("vCopy", () => { commitCellEditor(); app.copySelection(); });
-  bindBtn("vPaste", () => { commitCellEditor(); app.pasteClipboard(); });
-  bindBtn("vFillD", fillDown);
-  bindBtn("vFillR", fillRight);
-  bindBtn("vAll", selectAllCells);
-  bindBtn("vEdit", () => openCellEditor(state.anchorRow, state.anchorCol));
-  bindBtn("vEq", () => {
+  bindClick("vSelectBox", promptAndSelectRange);
+  bindClick("vCopy", () => { commitCellEditor(); app.copySelection && app.copySelection(); });
+  bindClick("vPaste", () => { commitCellEditor(); app.pasteClipboard && app.pasteClipboard(); });
+  bindClick("vFillD", fillDown);
+  bindClick("vFillR", fillRight);
+  bindClick("vAll", selectAllCells);
+  bindClick("vEdit", () => openCellEditor(state.anchorRow, state.anchorCol));
+  bindClick("vEq", () => {
     const sh = getActiveSheet();
     const raw = sh.cells[`${state.anchorRow},${state.anchorCol}`] || "";
     const nextVal = raw.startsWith("=") ? raw : ("=" + raw);
     openCellEditor(state.anchorRow, state.anchorCol, nextVal, true);
   });
-  bindBtn("vFind", () => toggleFind());
-  bindBtn("vDel", clearSelectedRange);
+  bindClick("vFind", () => toggleFind());
+  bindClick("vDel", clearSelectedRange);
 
   // Sheet Tabs & Ribbon Wiring
   function renderTabs() {
@@ -1349,20 +1352,20 @@
     syncSliderFromBar();
   }
 
-  document.getElementById("dlXlsxBtn").addEventListener("click", () => { commitCellEditor(); app.exportXlsx(); });
-  document.getElementById("dlXlsBtn").addEventListener("click", () => { commitCellEditor(); app.exportXls(); });
-  document.getElementById("dlXmlBtn").addEventListener("click", () => { commitCellEditor(); app.exportXml(); });
-  document.getElementById("dlOdsBtn").addEventListener("click", () => { commitCellEditor(); app.exportOds(); });
-  document.getElementById("dlCsvBtn").addEventListener("click", () => { commitCellEditor(); app.exportCsv(); });
-  document.getElementById("dlTsvBtn").addEventListener("click", () => { commitCellEditor(); app.exportTsv(); });
-  document.getElementById("dlJsonBtn").addEventListener("click", () => { commitCellEditor(); app.exportJson(); });
-  document.getElementById("dlHtmlBtn").addEventListener("click", () => { commitCellEditor(); app.exportHtml(); });
-  document.getElementById("undoBtn").addEventListener("click", () => { commitCellEditor(); undo(); });
-  document.getElementById("redoBtn").addEventListener("click", () => { commitCellEditor(); redo(); });
-  document.getElementById("boldBtn").addEventListener("click", toggleRangeBold);
-  document.getElementById("alignBtn").addEventListener("click", cycleRangeAlign);
+  bindClick("dlXlsxBtn", () => { commitCellEditor(); app.exportXlsx && app.exportXlsx(); });
+  bindClick("dlXlsBtn", () => { commitCellEditor(); app.exportXls && app.exportXls(); });
+  bindClick("dlXmlBtn", () => { commitCellEditor(); app.exportXml && app.exportXml(); });
+  bindClick("dlOdsBtn", () => { commitCellEditor(); app.exportOds && app.exportOds(); });
+  bindClick("dlCsvBtn", () => { commitCellEditor(); app.exportCsv && app.exportCsv(); });
+  bindClick("dlTsvBtn", () => { commitCellEditor(); app.exportTsv && app.exportTsv(); });
+  bindClick("dlJsonBtn", () => { commitCellEditor(); app.exportJson && app.exportJson(); });
+  bindClick("dlHtmlBtn", () => { commitCellEditor(); app.exportHtml && app.exportHtml(); });
+  bindClick("undoBtn", () => { commitCellEditor(); undo(); });
+  bindClick("redoBtn", () => { commitCellEditor(); redo(); });
+  bindClick("boldBtn", toggleRangeBold);
+  bindClick("alignBtn", cycleRangeAlign);
 
-  document.getElementById("addRowBtn").addEventListener("click", () => {
+  bindClick("addRowBtn", () => {
     commitCellEditor();
     const sh = getActiveSheet();
     sh.rows += 10;
@@ -1370,7 +1373,7 @@
     renderGrid(true);
   });
 
-  document.getElementById("addColBtn").addEventListener("click", () => {
+  bindClick("addColBtn", () => {
     commitCellEditor();
     const sh = getActiveSheet();
     sh.cols += 4;
@@ -1378,7 +1381,7 @@
     renderGrid(true);
   });
 
-  document.getElementById("renameSheetBtn").addEventListener("click", () => {
+  bindClick("renameSheetBtn", () => {
     const sh = getActiveSheet();
     const next = prompt("Rename sheet:", sh.title);
     if (!next || !next.trim()) return;
@@ -1387,7 +1390,7 @@
     renderTabs();
   });
 
-  document.getElementById("delSheetBtn").addEventListener("click", () => {
+  bindClick("delSheetBtn", () => {
     commitCellEditor();
     if (state.workbook.sheets.length <= 1) return notify("Cannot delete only sheet", true);
     state.workbook.sheets = state.workbook.sheets.filter(s => s.id !== state.workbook.activeSheetId);
@@ -1399,7 +1402,7 @@
     renderAll();
   });
 
-  document.getElementById("resetBookBtn").addEventListener("click", () => {
+  bindClick("resetBookBtn", () => {
     commitCellEditor();
     const s1 = createSheetObj("Sheet1");
     state.workbook = { name: "Untitled spreadsheet", activeSheetId: s1.id, sheets: [s1] };
@@ -1416,8 +1419,8 @@
     persistSession();
   });
 
-  document.getElementById("findNextBtn").addEventListener("click", findNextInSheet);
-  document.getElementById("closeFindBtn").addEventListener("click", () => toggleFind(false));
+  bindClick("findNextBtn", findNextInSheet);
+  bindClick("closeFindBtn", () => toggleFind(false));
   findInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); findNextInSheet(); }
     if (e.key === "Escape") { e.preventDefault(); toggleFind(false); }

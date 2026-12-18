@@ -1,3 +1,4 @@
+
 /* Segment 1: Core State, sessionStorage Guardrails, Custom Row/Col Sizes & Formula Evaluator */
 window.GridApp = (() => {
   const SESSION_KEY = "sheets_local_session_v2";
@@ -6,7 +7,7 @@ window.GridApp = (() => {
   const MAX_ROWS = 250;
   const MAX_COLS = 26; // A..Z
 
-  const DEFAULT_COL_WIDTH = 96;
+  const DEFAULT_COL_WIDTH = 120;
   const DEFAULT_ROW_HEIGHT = 28;
   const MIN_COL_WIDTH = 44;
   const MAX_COL_WIDTH = 420;

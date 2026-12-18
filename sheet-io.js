@@ -1,4 +1,6 @@
-/* Segment 2: Multi-Line Safe Clipboard Copy/Paste + Offline .XLSX / .ODS / .CSV / .TSV / .JSON / .HTML Import & Export */
+
+
+/* Segment 2: Multi-Line Safe Clipboard Copy/Paste + Offline .XLSX / .XLSM / .XLS / .XML / .ODS / .CSV / .TSV / .JSON / .HTML Import & Export */
 (() => {
   const app = window.GridApp;
   const {
@@ -142,19 +144,17 @@
     }
 
     const prevCells = { ...sheet.cells };
-    const endR = Math.min(MAX_ROWS - 1, r1 + matrix.length - 1);
+    const endR = r1 + matrix.length - 1;
     const maxColsInMatrix = Math.max(...matrix.map(r => r.length));
-    const endC = Math.min(MAX_COLS - 1, c1 + maxColsInMatrix - 1);
+    const endC = c1 + maxColsInMatrix - 1;
 
-    if (endR >= sheet.rows) sheet.rows = Math.min(MAX_ROWS, endR + 5);
-    if (endC >= sheet.cols) sheet.cols = Math.min(MAX_COLS, endC + 2);
+    if (endR >= sheet.rows) sheet.rows = endR + 5;
+    if (endC >= sheet.cols) sheet.cols = endC + 2;
 
     for (let i = 0; i < matrix.length; i++) {
       const targetR = r1 + i;
-      if (targetR >= MAX_ROWS) break;
       for (let j = 0; j < matrix[i].length; j++) {
         const targetC = c1 + j;
-        if (targetC >= MAX_COLS) break;
         const val = matrix[i][j];
         const key = `${targetR},${targetC}`;
         if (val === "" || val === undefined) delete sheet.cells[key];
@@ -246,6 +246,47 @@
     const name = `${state.workbook.name || "spreadsheet"}_${sheet.title}.html`;
     triggerDownload(new Blob([html], { type: "text/html;charset=utf-8" }), name);
     notify(`Exported ${name}`);
+  }
+
+  function exportBinaryXls() {
+    const bytes = window.Biff8.write(state.workbook.sheets, evalCell);
+    const filename = `${state.workbook.name || "spreadsheet"}.xls`;
+    triggerDownload(new Blob([bytes], { type: "application/vnd.ms-excel" }), filename);
+    notify(`Exported ${filename}`);
+  }
+
+  function exportExcelXml(ext = "xml") {
+    const worksheetsXml = state.workbook.sheets.map(s => {
+      let rowsXml = "";
+      for (let r = 0; r < s.rows; r++) {
+        let cellsXml = "";
+        let hasData = false;
+        for (let c = 0; c < s.cols; c++) {
+          const raw = s.cells[`${r},${c}`];
+          if (raw === undefined || raw === "") continue;
+          hasData = true;
+          const val = evalCell(s, r, c);
+          const fAttr = String(raw).startsWith("=") ? ` ss:Formula="=${escXml(String(raw).slice(1))}"` : "";
+          const isNum = typeof val === "number" && !isNaN(val);
+          const type = isNum ? "Number" : "String";
+          cellsXml += `<Cell ss:Index="${c + 1}"${fAttr}><Data ss:Type="${type}">${escXml(val)}</Data></Cell>`;
+        }
+        if (hasData) rowsXml += `<Row ss:Index="${r + 1}">${cellsXml}</Row>\n`;
+      }
+      return `<Worksheet ss:Name="${escXml(s.title)}"><Table>${rowsXml}</Table></Worksheet>`;
+    }).join("\n");
+
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+${worksheetsXml}
+</Workbook>`;
+
+    const filename = `${state.workbook.name || "spreadsheet"}.${ext}`;
+    const mime = ext === "xls" ? "application/vnd.ms-excel;charset=utf-8" : "application/xml;charset=utf-8";
+    triggerDownload(new Blob([xml], { type: mime }), filename);
+    notify(`Exported ${filename}`);
   }
 
   function buildStoreZip(files, mime) {
@@ -391,6 +432,117 @@
     notify(`Saved ${filename} (Ctrl+S)`);
   }
 
+  function importExcelXml(text) {
+    const doc = new DOMParser().parseFromString(text, "application/xml");
+    const wsList = [...doc.getElementsByTagNameNS("*", "Worksheet")];
+    if (!wsList.length) throw new Error("Not a valid XML/SpreadsheetML file");
+
+    const importedSheets = wsList.map((ws, idx) => {
+      const name = ws.getAttribute("ss:Name") || ws.getAttribute("Name") || `Sheet${idx + 1}`;
+      const sh = createSheetObj(name, 40, 40);
+      let rIdx = 0;
+      for (const rowEl of ws.getElementsByTagNameNS("*", "Row")) {
+        const rAttr = rowEl.getAttribute("ss:Index") || rowEl.getAttribute("Index");
+        if (rAttr) rIdx = parseInt(rAttr, 10) - 1;
+
+        let cIdx = 0;
+        for (const cellEl of rowEl.getElementsByTagNameNS("*", "Cell")) {
+          const cAttr = cellEl.getAttribute("ss:Index") || cellEl.getAttribute("Index");
+          if (cAttr) cIdx = parseInt(cAttr, 10) - 1;
+
+          const fAttr = cellEl.getAttribute("ss:Formula") || cellEl.getAttribute("Formula");
+          const dataEl = cellEl.getElementsByTagNameNS("*", "Data")[0];
+          const val = fAttr ? fAttr : (dataEl ? dataEl.textContent : "");
+          if (val !== "") {
+            sh.cells[`${rIdx},${cIdx}`] = val;
+            sh.rows = Math.max(sh.rows, rIdx + 5);
+            sh.cols = Math.max(sh.cols, cIdx + 2);
+          }
+          cIdx++;
+        }
+        rIdx++;
+      }
+      return sh;
+    });
+
+    state.workbook.sheets = importedSheets;
+    state.workbook.activeSheetId = importedSheets[0].id;
+  }
+
+  async function importOds(uint8) {
+    const view = new DataView(uint8.buffer, uint8.byteOffset, uint8.byteLength);
+    let eocd = -1;
+    for (let i = uint8.length - 22; i >= Math.max(0, uint8.length - 65557); i--) {
+      if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd === -1) throw new Error("Invalid .ODS file");
+
+    const entries = view.getUint16(eocd + 10, true);
+    let cd = view.getUint32(eocd + 16, true);
+    let contentXml = null;
+
+    for (let i = 0; i < entries; i++) {
+      if (view.getUint32(cd, true) !== 0x02014b50) break;
+      const method = view.getUint16(cd + 10, true);
+      const compSize = view.getUint32(cd + 20, true);
+      const nameLen = view.getUint16(cd + 28, true);
+      const extraLen = view.getUint16(cd + 30, true);
+      const commentLen = view.getUint16(cd + 32, true);
+      const lhOff = view.getUint32(cd + 42, true);
+      const name = utf8Decoder.decode(uint8.subarray(cd + 46, cd + 46 + nameLen));
+      cd += 46 + nameLen + extraLen + commentLen;
+      if (name !== "content.xml") continue;
+
+      const lhName = view.getUint16(lhOff + 26, true);
+      const lhExtra = view.getUint16(lhOff + 28, true);
+      const dataStart = lhOff + 30 + lhName + lhExtra;
+      const comp = uint8.subarray(dataStart, dataStart + compSize);
+
+      if (method === 0) contentXml = utf8Decoder.decode(comp);
+      else if (method === 8) {
+        const ds = new DecompressionStream("deflate-raw");
+        const w = ds.writable.getWriter();
+        w.write(comp);
+        w.close();
+        contentXml = utf8Decoder.decode(new Uint8Array(await new Response(ds.readable).arrayBuffer()));
+      }
+      break;
+    }
+
+    if (!contentXml) throw new Error("No content.xml found in .ODS");
+    const doc = new DOMParser().parseFromString(contentXml, "application/xml");
+    const tables = [...doc.getElementsByTagNameNS("*", "table")];
+    if (!tables.length) throw new Error("No sheets found in .ODS");
+
+    const importedSheets = tables.map((tbl, idx) => {
+      const name = tbl.getAttribute("table:name") || `Sheet${idx + 1}`;
+      const sh = createSheetObj(name, 40, 40);
+      let rIdx = 0;
+      for (const rowEl of tbl.getElementsByTagNameNS("*", "table-row")) {
+        const rRepeat = parseInt(rowEl.getAttribute("table:number-rows-repeated") || "1", 10);
+        let cIdx = 0;
+        for (const cellEl of rowEl.getElementsByTagNameNS("*", "table-cell")) {
+          const cRepeat = parseInt(cellEl.getAttribute("table:number-columns-repeated") || "1", 10);
+          const pEl = cellEl.getElementsByTagNameNS("*", "p")[0];
+          const val = pEl ? pEl.textContent : "";
+          if (val !== "") {
+            for (let k = 0; k < Math.min(cRepeat, 50); k++) {
+              sh.cells[`${rIdx},${cIdx + k}`] = val;
+            }
+            sh.rows = Math.max(sh.rows, rIdx + 5);
+            sh.cols = Math.max(sh.cols, cIdx + Math.min(cRepeat, 10) + 1);
+          }
+          cIdx += cRepeat;
+        }
+        rIdx += rRepeat;
+      }
+      return sh;
+    });
+
+    state.workbook.sheets = importedSheets;
+    state.workbook.activeSheetId = importedSheets[0].id;
+  }
+
   async function importXlsx(uint8) {
     const view = new DataView(uint8.buffer, uint8.byteOffset, uint8.byteLength);
     let eocd = -1;
@@ -456,13 +608,13 @@
     const importedSheets = [];
     sheetPaths.forEach((path, idx) => {
       const doc = parser.parseFromString(utf8Decoder.decode(files.get(path)), "application/xml");
-      const sh = createSheetObj(sheetNames[idx] || `Sheet${idx + 1}`, 40, 10);
+      const sh = createSheetObj(sheetNames[idx] || `Sheet${idx + 1}`, 40, 40);
       for (const cEl of doc.getElementsByTagNameNS("*", "c")) {
         const ref = cEl.getAttribute("r");
         const p = ref ? parseRef(ref) : null;
         if (!p) continue;
-        sh.rows = Math.min(MAX_ROWS, Math.max(sh.rows, p.r + 5));
-        sh.cols = Math.min(MAX_COLS, Math.max(sh.cols, p.c + 2));
+        sh.rows = Math.max(sh.rows, p.r + 5);
+        sh.cols = Math.max(sh.cols, p.c + 2);
 
         const t = cEl.getAttribute("t");
         const fEl = cEl.getElementsByTagNameNS("*", "f")[0];
@@ -490,12 +642,12 @@
 
   function parseCsvToSheet(text, title) {
     const delim = text.includes("\t") && !text.includes(",") ? "\t" : ",";
-    const matrix = parseDelimitedMatrix(text, delim).slice(0, MAX_ROWS);
-    const sh = createSheetObj(title, Math.max(40, matrix.length + 5), 10);
+    const matrix = parseDelimitedMatrix(text, delim);
+    const sh = createSheetObj(title, Math.max(40, matrix.length + 5), 40);
 
     matrix.forEach((cols, r) => {
-      sh.cols = Math.min(MAX_COLS, Math.max(sh.cols, cols.length));
-      cols.slice(0, MAX_COLS).forEach((val, c) => {
+      sh.cols = Math.max(sh.cols, cols.length);
+      cols.forEach((val, c) => {
         if (val !== "") {
           sh.cells[`${r},${c}`] = val;
           const nlCount = val.split("\n").length;
@@ -517,17 +669,44 @@
     }
     try {
       const base = file.name.replace(/\.[^.]+$/, "");
-      if (/\.xlsx$/i.test(file.name)) {
+      if (/\.xlsx$|\.xlsm$/i.test(file.name)) {
         await importXlsx(new Uint8Array(await file.arrayBuffer()));
+        state.workbook.name = base;
+      } else if (/\.ods$/i.test(file.name)) {
+        await importOds(new Uint8Array(await file.arrayBuffer()));
+        state.workbook.name = base;
+      } else if (/\.xls$/i.test(file.name)) {
+        const u8 = new Uint8Array(await file.arrayBuffer());
+        if (u8[0] === 0xd0 && u8[1] === 0xcf && u8[2] === 0x11 && u8[3] === 0xe0) {
+          const parsed = window.Biff8.read(u8);
+          if (!parsed.length) throw new Error("No sheets found in binary .xls");
+          state.workbook.sheets = parsed.map((p) => {
+            const sh = createSheetObj(p.title, 40, 40);
+            sh.cells = p.cells;
+            for (const k of Object.keys(p.cells)) {
+              const [r, c] = k.split(",").map(Number);
+              sh.rows = Math.max(sh.rows, r + 5);
+              sh.cols = Math.max(sh.cols, c + 2);
+            }
+            return sh;
+          });
+          state.workbook.activeSheetId = state.workbook.sheets[0].id;
+        } else {
+          importExcelXml(await file.text());
+        }
+        state.workbook.name = base;
+      } else if (/\.xml$/i.test(file.name)) {
+        importExcelXml(await file.text());
         state.workbook.name = base;
       } else if (/\.json$/i.test(file.name)) {
         const data = JSON.parse(await file.text());
-        const sh = createSheetObj(base.slice(0, 20) || "Imported", 40, 10);
+        const sh = createSheetObj(base.slice(0, 20) || "Imported", 40, 40);
         if (Array.isArray(data)) {
-          data.slice(0, MAX_ROWS).forEach((row, r) => {
+          data.forEach((row, r) => {
             const vals = Array.isArray(row) ? row : Object.values(row);
-            sh.cols = Math.min(MAX_COLS, Math.max(sh.cols, vals.length));
-            vals.slice(0, MAX_COLS).forEach((v, c) => {
+            sh.rows = Math.max(sh.rows, r + 5);
+            sh.cols = Math.max(sh.cols, vals.length);
+            vals.forEach((v, c) => {
               if (v !== "" && v !== null && v !== undefined) sh.cells[`${r},${c}`] = String(v);
             });
           });
@@ -536,11 +715,12 @@
         state.workbook.activeSheetId = sh.id;
       } else if (/\.html?$/i.test(file.name)) {
         const doc = new DOMParser().parseFromString(await file.text(), "text/html");
-        const sh = createSheetObj(base.slice(0, 20) || "Imported", 40, 10);
-        [...doc.querySelectorAll("tr")].slice(0, MAX_ROWS).forEach((tr, r) => {
+        const sh = createSheetObj(base.slice(0, 20) || "Imported", 40, 40);
+        [...doc.querySelectorAll("tr")].forEach((tr, r) => {
           const cells = [...tr.querySelectorAll("th,td")];
-          sh.cols = Math.min(MAX_COLS, Math.max(sh.cols, cells.length));
-          cells.slice(0, MAX_COLS).forEach((cell, c) => {
+          sh.rows = Math.max(sh.rows, r + 5);
+          sh.cols = Math.max(sh.cols, cells.length);
+          cells.forEach((cell, c) => {
             const t = (cell.textContent || "").trim();
             if (t !== "") sh.cells[`${r},${c}`] = t;
           });
@@ -568,9 +748,11 @@
   app.copySelection = copySelection;
   app.pasteClipboard = pasteClipboard;
   app.exportXlsx = exportXlsx;
+  app.exportXls = exportBinaryXls;
+  app.exportXml = () => exportExcelXml("xml");
+  app.exportOds = exportOds;
   app.exportCsv = exportCsv;
   app.exportTsv = exportTsv;
-  app.exportOds = exportOds;
   app.exportJson = exportJson;
   app.exportHtml = exportHtml;
 })();

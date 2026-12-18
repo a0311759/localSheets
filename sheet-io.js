@@ -3,7 +3,7 @@
 (() => {
   const app = window.GridApp;
   const {
-    MAX_UPLOAD_BYTES, MAX_ROWS, MAX_COLS,
+    MAX_UPLOAD_BYTES,
     utf8Encoder, utf8Decoder, state,
     coordToRef, parseRef, getNormRange, getActiveSheet,
     notify, persistSession, pushUndo, evalCell, createSheetObj
@@ -659,90 +659,93 @@ ${worksheetsXml}
     return sh;
   }
 
-  document.getElementById("uploadInput").addEventListener("change", async (e) => {
-    const file = e.target.files[0];
-    e.target.value = "";
-    if (!file) return;
-    if (file.size > MAX_UPLOAD_BYTES) {
-      return notify("File exceeds 600 KB memory cap", true);
-    }
-    try {
-      const base = file.name.replace(/\.[^.]+$/, "");
-      if (/\.xlsx$|\.xlsm$/i.test(file.name)) {
-        await importXlsx(new Uint8Array(await file.arrayBuffer()));
-        state.workbook.name = base;
-      } else if (/\.ods$/i.test(file.name)) {
-        await importOds(new Uint8Array(await file.arrayBuffer()));
-        state.workbook.name = base;
-      } else if (/\.xls$/i.test(file.name)) {
-        const u8 = new Uint8Array(await file.arrayBuffer());
-        if (u8[0] === 0xd0 && u8[1] === 0xcf && u8[2] === 0x11 && u8[3] === 0xe0) {
-          const parsed = window.Biff8.read(u8);
-          if (!parsed.length) throw new Error("No sheets found in binary .xls");
-          state.workbook.sheets = parsed.map((p) => {
-            const sh = createSheetObj(p.title, 40, 40);
-            sh.cells = p.cells;
-            for (const k of Object.keys(p.cells)) {
-              const [r, c] = k.split(",").map(Number);
-              sh.rows = Math.max(sh.rows, r + 5);
-              sh.cols = Math.max(sh.cols, c + 2);
-            }
-            return sh;
-          });
-          state.workbook.activeSheetId = state.workbook.sheets[0].id;
-        } else {
+  const uploadInput = document.getElementById("uploadInput");
+  if (uploadInput) {
+    uploadInput.addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      e.target.value = "";
+      if (!file) return;
+      if (file.size > MAX_UPLOAD_BYTES) {
+        return notify("File exceeds 600 KB memory cap", true);
+      }
+      try {
+        const base = file.name.replace(/\.[^.]+$/, "");
+        if (/\.xlsx$|\.xlsm$/i.test(file.name)) {
+          await importXlsx(new Uint8Array(await file.arrayBuffer()));
+          state.workbook.name = base;
+        } else if (/\.ods$/i.test(file.name)) {
+          await importOds(new Uint8Array(await file.arrayBuffer()));
+          state.workbook.name = base;
+        } else if (/\.xls$/i.test(file.name)) {
+          const u8 = new Uint8Array(await file.arrayBuffer());
+          if (u8[0] === 0xd0 && u8[1] === 0xcf && u8[2] === 0x11 && u8[3] === 0xe0) {
+            const parsed = window.Biff8.read(u8);
+            if (!parsed.length) throw new Error("No sheets found in binary .xls");
+            state.workbook.sheets = parsed.map((p) => {
+              const sh = createSheetObj(p.title, 40, 40);
+              sh.cells = p.cells;
+              for (const k of Object.keys(p.cells)) {
+                const [r, c] = k.split(",").map(Number);
+                sh.rows = Math.max(sh.rows, r + 5);
+                sh.cols = Math.max(sh.cols, c + 2);
+              }
+              return sh;
+            });
+            state.workbook.activeSheetId = state.workbook.sheets[0].id;
+          } else {
+            importExcelXml(await file.text());
+          }
+          state.workbook.name = base;
+        } else if (/\.xml$/i.test(file.name)) {
           importExcelXml(await file.text());
-        }
-        state.workbook.name = base;
-      } else if (/\.xml$/i.test(file.name)) {
-        importExcelXml(await file.text());
-        state.workbook.name = base;
-      } else if (/\.json$/i.test(file.name)) {
-        const data = JSON.parse(await file.text());
-        const sh = createSheetObj(base.slice(0, 20) || "Imported", 40, 40);
-        if (Array.isArray(data)) {
-          data.forEach((row, r) => {
-            const vals = Array.isArray(row) ? row : Object.values(row);
+          state.workbook.name = base;
+        } else if (/\.json$/i.test(file.name)) {
+          const data = JSON.parse(await file.text());
+          const sh = createSheetObj(base.slice(0, 20) || "Imported", 40, 40);
+          if (Array.isArray(data)) {
+            data.forEach((row, r) => {
+              const vals = Array.isArray(row) ? row : Object.values(row);
+              sh.rows = Math.max(sh.rows, r + 5);
+              sh.cols = Math.max(sh.cols, vals.length);
+              vals.forEach((v, c) => {
+                if (v !== "" && v !== null && v !== undefined) sh.cells[`${r},${c}`] = String(v);
+              });
+            });
+          }
+          state.workbook.sheets.push(sh);
+          state.workbook.activeSheetId = sh.id;
+        } else if (/\.html?$/i.test(file.name)) {
+          const doc = new DOMParser().parseFromString(await file.text(), "text/html");
+          const sh = createSheetObj(base.slice(0, 20) || "Imported", 40, 40);
+          [...doc.querySelectorAll("tr")].forEach((tr, r) => {
+            const cells = [...tr.querySelectorAll("th,td")];
             sh.rows = Math.max(sh.rows, r + 5);
-            sh.cols = Math.max(sh.cols, vals.length);
-            vals.forEach((v, c) => {
-              if (v !== "" && v !== null && v !== undefined) sh.cells[`${r},${c}`] = String(v);
+            sh.cols = Math.max(sh.cols, cells.length);
+            cells.forEach((cell, c) => {
+              const t = (cell.textContent || "").trim();
+              if (t !== "") sh.cells[`${r},${c}`] = t;
             });
           });
+          state.workbook.sheets.push(sh);
+          state.workbook.activeSheetId = sh.id;
+        } else {
+          const text = await file.text();
+          const sh = parseCsvToSheet(text, base.slice(0, 20) || "Imported");
+          state.workbook.sheets.push(sh);
+          state.workbook.activeSheetId = sh.id;
         }
-        state.workbook.sheets.push(sh);
-        state.workbook.activeSheetId = sh.id;
-      } else if (/\.html?$/i.test(file.name)) {
-        const doc = new DOMParser().parseFromString(await file.text(), "text/html");
-        const sh = createSheetObj(base.slice(0, 20) || "Imported", 40, 40);
-        [...doc.querySelectorAll("tr")].forEach((tr, r) => {
-          const cells = [...tr.querySelectorAll("th,td")];
-          sh.rows = Math.max(sh.rows, r + 5);
-          sh.cols = Math.max(sh.cols, cells.length);
-          cells.forEach((cell, c) => {
-            const t = (cell.textContent || "").trim();
-            if (t !== "") sh.cells[`${r},${c}`] = t;
-          });
-        });
-        state.workbook.sheets.push(sh);
-        state.workbook.activeSheetId = sh.id;
-      } else {
-        const text = await file.text();
-        const sh = parseCsvToSheet(text, base.slice(0, 20) || "Imported");
-        state.workbook.sheets.push(sh);
-        state.workbook.activeSheetId = sh.id;
+        state.anchorRow = state.focusRow = 0;
+        state.anchorCol = state.focusCol = 0;
+        if (persistSession(true)) {
+          pushUndo();
+          app.renderAll();
+          notify(`Loaded ${file.name}`);
+        }
+      } catch (err) {
+        notify(`Error: ${err.message}`, true);
       }
-      state.anchorRow = state.focusRow = 0;
-      state.anchorCol = state.focusCol = 0;
-      if (persistSession(true)) {
-        pushUndo();
-        app.renderAll();
-        notify(`Loaded ${file.name}`);
-      }
-    } catch (err) {
-      notify(`Error: ${err.message}`, true);
-    }
-  });
+    });
+  }
 
   app.copySelection = copySelection;
   app.pasteClipboard = pasteClipboard;

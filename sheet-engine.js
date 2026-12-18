@@ -1,718 +1,562 @@
 
+/* Robust Zero-Dependency Offline CFBF (OLE2) + BIFF8 (.xls) Reader & Writer */
+window.Biff8 = (() => {
+  const SECTOR = 512;
+  const MINI_SECTOR = 64;
+  const ENDOFCHAIN = 0xfffffffe;
+  const FREESECT = 0xffffffff;
+  const FATSECT = 0xfffffffd;
+  const MAXREGSECT = 0xfffffffb;
 
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'none'; img-src data:;">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Sheets Local — Offline Spreadsheet</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      background: #f9fbfd;
-      color: #1f1f1f;
-      height: 100dvh;
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-      font-size: 13px;
-    }
+  const utf16Dec = new TextDecoder("utf-16le");
 
-    /* Top Bar — Sheet Title + Stacked Docs & Tiny Memory Text (Top Right) */
-    .app-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 6px 12px 4px 12px;
-      background: #ffffff;
-      border-bottom: 1px solid #e8eaed;
-      flex-shrink: 0;
-    }
-    .book-title {
-      flex: 1;
-      min-width: 0;
-      font-size: 16px;
-      font-weight: 600;
-      color: #1f1f1f;
-      background: transparent;
-      border: 1px solid transparent;
-      border-radius: 6px;
-      padding: 4px 8px;
-    }
-    .book-title:hover { border-color: #dadce0; }
-    .book-title:focus {
-      outline: none;
-      border-color: #1a73e8;
-      background: #f8fafd;
-    }
-    .header-right-stack {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-end;
-      gap: 2px;
-      flex-shrink: 0;
-    }
+  const ERR_MAP = {
+    0x00: "#NULL!",
+    0x07: "#DIV/0!",
+    0x0f: "#VALUE!",
+    0x17: "#REF!",
+    0x1d: "#NAME?",
+    0x24: "#NUM!",
+    0x2a: "#N/A"
+  };
 
-    /* Action Bar Below Top Bar */
-    .action-bar {
-      display: flex;
-      align-items: center;
-      justify-content: flex-start;
-      gap: 8px;
-      padding: 6px 12px;
-      background: #f9fbfd;
-      overflow-x: auto;
-      flex-shrink: 0;
+  function encodeUtf16LE(str) {
+    const raw = String(str);
+    const out = new Uint8Array(raw.length * 2);
+    for (let i = 0; i < raw.length; i++) {
+      const code = raw.charCodeAt(i);
+      out[i * 2] = code & 0xff;
+      out[i * 2 + 1] = (code >> 8) & 0xff;
     }
-    .header-actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-shrink: 0;
-    }
-    .pill-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 6px 12px;
-      border-radius: 99px;
-      border: 1px solid #dadce0;
-      background: #ffffff;
-      color: #1f1f1f;
-      font-size: 12px;
-      font-weight: 600;
-      text-decoration: none;
-      cursor: pointer;
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-    .pill-btn:hover { background: #f1f3f4; }
-    .pill-btn.primary {
-      background: #1a73e8;
-      border-color: #1a73e8;
-      color: #ffffff;
-    }
-    .pill-btn.primary:hover { background: #1557b0; }
-    .pill-btn.docs-btn {
-      padding: 4px 10px;
-      font-size: 11px;
-      background: #e8f0fe;
-      border-color: #c2d7fa;
-      color: #174ea6;
-    }
-    .pill-btn.docs-btn:hover { background: #d2e3fc; }
+    return out;
+  }
 
-    /* Ultra-Small Storage Usage Text Directly Below Docs */
-    .ram-pill {
-      font-size: 8.5px;
-      font-weight: 600;
-      line-height: 1;
-      letter-spacing: 0.2px;
-      color: #137333;
-      background: transparent;
-      padding: 0 2px;
-      white-space: nowrap;
-      flex-shrink: 0;
+  function decodeBiffChars(bytes, pos, charLen, is16Bit) {
+    if (is16Bit) {
+      return utf16Dec.decode(bytes.subarray(pos, pos + charLen * 2));
     }
-    .ram-pill.warn {
-      color: #c5221f;
+    let s = "";
+    const end = Math.min(bytes.length, pos + charLen);
+    for (let i = pos; i < end; i++) s += String.fromCharCode(bytes[i]);
+    return s;
+  }
+
+  function concatBytes(chunks) {
+    let total = 0;
+    for (const c of chunks) total += c.length;
+    const out = new Uint8Array(total);
+    let p = 0;
+    for (const c of chunks) {
+      out.set(c, p);
+      p += c.length;
+    }
+    return out;
+  }
+
+  // --- CFBF (OLE2 Compound File Binary Format) Reader ---
+  function readWorkbookStream(bytes) {
+    if (bytes.length < 512) throw new Error("File too small to be a binary .xls");
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+    // OLE2 Signature: D0 CF 11 E0 A1 B1 1A E1
+    if (dv.getUint32(0, true) !== 0xe011cfd0 || dv.getUint32(4, true) !== 0xe11ab1a1) {
+      throw new Error("Invalid OLE2 header");
     }
 
-    /* Ribbon Toolbar */
-    .ribbon {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      margin: 0 10px 6px 10px;
-      padding: 4px 10px;
-      background: #edf2fa;
-      border-radius: 99px;
-      overflow-x: auto;
-      flex-shrink: 0;
-    }
-    .rbtn {
-      flex: 0 0 auto;
-      height: 26px;
-      padding: 0 9px;
-      border: none;
-      border-radius: 6px;
-      background: transparent;
-      color: #444746;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      white-space: nowrap;
-    }
-    .rbtn:hover { background: rgba(68, 71, 70, 0.08); }
-    .rbtn.active {
-      background: #d3e3fd;
-      color: #041e49;
-    }
-    .rsep {
-      width: 1px;
-      height: 16px;
-      background: #c7c7c7;
-      margin: 0 3px;
-      flex-shrink: 0;
+    const secShift = dv.getUint16(30, true);
+    const secSize = 1 << secShift; // 512 (v3) or 4096 (v4)
+    const fatCount = dv.getUint32(44, true);
+    const firstDirSec = dv.getUint32(48, true);
+    const miniCutoff = dv.getUint32(56, true) || 4096;
+    const firstMiniFatSec = dv.getUint32(60, true);
+    const firstDifatSec = dv.getUint32(68, true);
+    const difatCount = dv.getUint32(72, true);
+
+    const secOff = (s) => (s + 1) * secSize;
+
+    // Collect FAT sector indices from header + DIFAT chain
+    const fatSectors = [];
+    for (let i = 0; i < 109 && fatSectors.length < fatCount; i++) {
+      const s = dv.getUint32(76 + i * 4, true);
+      if (s <= MAXREGSECT) fatSectors.push(s);
     }
 
-    /* Find Bar */
-    .findbar {
-      display: none;
-      align-items: center;
-      gap: 6px;
-      padding: 6px 12px;
-      background: #ffffff;
-      border-top: 1px solid #e0e0e0;
-      border-bottom: 1px solid #e0e0e0;
-      flex-shrink: 0;
-    }
-    .findbar.open { display: flex; }
-    .findbar input {
-      flex: 1;
-      min-width: 110px;
-      padding: 5px 10px;
-      border: 1px solid #dadce0;
-      border-radius: 6px;
-      font-size: 12px;
-      outline: none;
-    }
-    .findbar input:focus { border-color: #1a73e8; }
-
-    /* Multi-line Ready Formula Bar */
-    .formulabar {
-      display: flex;
-      align-items: stretch;
-      min-height: 32px;
-      background: #ffffff;
-      border-top: 1px solid #e0e0e0;
-      border-bottom: 1px solid #e0e0e0;
-      flex-shrink: 0;
-    }
-    .name-box {
-      width: 78px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 12px;
-      font-weight: 600;
-      color: #1a73e8;
-      background: #f8fafd;
-      border: none;
-      border-right: 1px solid #e0e0e0;
-      flex-shrink: 0;
-      cursor: pointer;
-    }
-    .name-box:hover { background: #e8f0fe; }
-    .fx-icon {
-      display: flex;
-      align-items: center;
-      padding: 0 10px;
-      font-family: Georgia, serif;
-      font-style: italic;
-      font-weight: 700;
-      font-size: 13px;
-      color: #5f6368;
-      user-select: none;
-      flex-shrink: 0;
-    }
-    .fx-input {
-      flex: 1;
-      border: none;
-      outline: none;
-      resize: none;
-      padding: 6px 8px 6px 0;
-      font-family: inherit;
-      font-size: 13px;
-      line-height: 1.35;
-      color: #1f1f1f;
-      background: transparent;
-      max-height: 76px;
-      overflow-y: auto;
+    let difatSec = firstDifatSec;
+    const seenDifat = new Set();
+    let dGuard = 0;
+    while (difatSec <= MAXREGSECT && fatSectors.length < fatCount && dGuard++ <= difatCount + 4) {
+      if (seenDifat.has(difatSec)) break;
+      seenDifat.add(difatSec);
+      const base = secOff(difatSec);
+      if (base + secSize > bytes.length) break;
+      const perSec = secSize / 4 - 1;
+      for (let i = 0; i < perSec && fatSectors.length < fatCount; i++) {
+        const s = dv.getUint32(base + i * 4, true);
+        if (s <= MAXREGSECT) fatSectors.push(s);
+      }
+      difatSec = dv.getUint32(base + perSec * 4, true);
     }
 
-    /* Spreadsheet Viewport & Stage */
-    .grid-viewport {
-      flex: 1;
-      overflow: auto;
-      background: #ffffff;
-      position: relative;
-      -webkit-overflow-scrolling: touch;
-      overscroll-behavior: contain;
-    }
-    .grid-stage {
-      position: relative;
-      display: inline-block;
-    }
-    table.sheet-grid {
-      table-layout: fixed;
-      border-collapse: separate;
-      border-spacing: 0;
-      background: #ffffff;
-    }
-    .sheet-grid th {
-      background: #f8f9fa;
-      color: #444746;
-      font-weight: 600;
-      font-size: 12px;
-      border-right: 1px solid #d0d7de;
-      border-bottom: 1px solid #d0d7de;
-      height: 26px;
-      position: sticky;
-      user-select: none;
-      text-align: center;
-      cursor: pointer;
-      touch-action: none;
-      overflow: visible;
-    }
-    .sheet-grid thead th {
-      top: 0;
-      z-index: 5;
-    }
-    .sheet-grid thead th.corner {
-      left: 0;
-      z-index: 6;
-      background: #f1f3f4;
-    }
-    .sheet-grid tbody th.row-hdr {
-      left: 0;
-      z-index: 4;
-      vertical-align: middle;
-    }
-    .sheet-grid th.hdr-active {
-      background: #d3e3fd;
-      color: #041e49;
-      font-weight: 700;
+    // Build FAT table
+    const fat = [];
+    for (const s of fatSectors) {
+      const base = secOff(s);
+      if (base + secSize > bytes.length) continue;
+      for (let i = 0; i < secSize; i += 4) fat.push(dv.getUint32(base + i, true));
     }
 
-    /* Column & Row Resize Handles */
-    .col-resizer {
-      position: absolute;
-      top: 0;
-      right: -5px;
-      width: 11px;
-      height: 100%;
-      cursor: col-resize;
-      z-index: 8;
-      touch-action: none;
-    }
-    .col-resizer::after {
-      content: "";
-      position: absolute;
-      top: 4px;
-      bottom: 4px;
-      left: 5px;
-      width: 2px;
-      border-radius: 1px;
-      background: transparent;
-      transition: background 0.12s;
-    }
-    .col-resizer:hover::after,
-    .col-resizer.resizing::after { background: #1a73e8; }
-
-    .row-resizer {
-      position: absolute;
-      left: 0;
-      bottom: -5px;
-      width: 100%;
-      height: 11px;
-      cursor: row-resize;
-      z-index: 8;
-      touch-action: none;
-    }
-    .row-resizer::after {
-      content: "";
-      position: absolute;
-      left: 6px;
-      right: 6px;
-      top: 5px;
-      height: 2px;
-      border-radius: 1px;
-      background: transparent;
-      transition: background 0.12s;
-    }
-    .row-resizer:hover::after,
-    .row-resizer.resizing::after { background: #1a73e8; }
-
-    /* Multi-line Cells */
-    .sheet-grid td {
-      padding: 4px 6px;
-      border-right: 1px solid #e0e0e0;
-      border-bottom: 1px solid #e0e0e0;
-      background: #ffffff;
-      color: #1f1f1f;
-      font-size: 13px;
-      line-height: 1.35;
-      white-space: pre-wrap;
-      word-break: break-word;
-      overflow: hidden;
-      cursor: cell;
-      vertical-align: top;
-      user-select: none;
-      touch-action: manipulation;
-    }
-    .grid-viewport.range-mode td { touch-action: none; }
-    .sheet-grid td.num {
-      text-align: right;
-      font-variant-numeric: tabular-nums;
-    }
-    .sheet-grid td.bold { font-weight: 700; }
-    .sheet-grid td.align-center { text-align: center; }
-    .sheet-grid td.align-right { text-align: right; }
-    .sheet-grid td.align-left { text-align: left; }
-    .sheet-grid td.err {
-      color: #d93025;
-      font-weight: 600;
+    function readChain(startSec, maxLen = Infinity) {
+      const chunks = [];
+      let s = startSec;
+      let total = 0;
+      const seen = new Set();
+      while (s <= MAXREGSECT && !seen.has(s) && total < maxLen) {
+        seen.add(s);
+        const start = secOff(s);
+        if (start >= bytes.length) break;
+        const slice = bytes.subarray(start, Math.min(bytes.length, start + secSize));
+        chunks.push(slice);
+        total += slice.length;
+        s = fat[s] !== undefined ? fat[s] : ENDOFCHAIN;
+      }
+      const out = new Uint8Array(Math.min(total, maxLen));
+      let pos = 0;
+      for (const ch of chunks) {
+        const n = Math.min(ch.length, out.length - pos);
+        out.set(ch.subarray(0, n), pos);
+        pos += n;
+      }
+      return out;
     }
 
-    /* 60fps Single-Node Selection Overlay */
-    .sel-overlay {
-      position: absolute;
-      left: 0;
-      top: 0;
-      border: 2px solid #1a73e8;
-      background: rgba(26, 115, 232, 0.11);
-      pointer-events: none;
-      z-index: 2;
-      will-change: left, top, width, height;
-    }
-    .sel-overlay.single { background: transparent; }
-    .range-handle {
-      position: absolute;
-      right: -7px;
-      bottom: -7px;
-      width: 14px;
-      height: 14px;
-      background: #1a73e8;
-      border: 2px solid #ffffff;
-      border-radius: 50%;
-      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
-      pointer-events: auto;
-      touch-action: none;
-      cursor: crosshair;
-    }
-    .range-handle::before {
-      content: "";
-      position: absolute;
-      inset: -11px;
+    // Scan Directory Entries
+    const dirBytes = readChain(firstDirSec);
+    const dirDv = new DataView(dirBytes.buffer, dirBytes.byteOffset, dirBytes.byteLength);
+    let rootEntry = null;
+    let wbEntry = null;
+
+    for (let off = 0; off + 128 <= dirBytes.length; off += 128) {
+      const nameLen = dirDv.getUint16(off + 64, true);
+      if (nameLen < 2 || nameLen > 64) continue;
+      const name = utf16Dec.decode(dirBytes.subarray(off, off + nameLen - 2)).toLowerCase();
+      const type = dirBytes[off + 66];
+      const startSec = dirDv.getUint32(off + 116, true);
+      const sizeLow = dirDv.getUint32(off + 120, true);
+      if (type === 5) rootEntry = { startSec, size: sizeLow };
+      if (type === 2 && (name === "workbook" || name === "book")) {
+        wbEntry = { startSec, size: sizeLow };
+      }
     }
 
-    /* Persistent Multi-line Floating Cell Editor */
-    .floating-editor {
-      position: absolute;
-      display: none;
-      z-index: 3;
-      border: 2px solid #1a73e8;
-      outline: none;
-      resize: none;
-      padding: 4px 6px;
-      font-family: inherit;
-      font-size: 16px;
-      line-height: 1.35;
-      white-space: pre-wrap;
-      word-break: break-word;
-      background: #ffffff;
-      color: #1f1f1f;
-      box-shadow: 0 3px 10px rgba(26, 115, 232, 0.25);
-      overflow-y: auto;
+    if (!wbEntry) throw new Error("No Workbook/Book stream found in .xls file");
+
+    if (wbEntry.size < miniCutoff && rootEntry && firstMiniFatSec <= MAXREGSECT) {
+      const miniStream = readChain(rootEntry.startSec, rootEntry.size);
+      const miniFatBytes = readChain(firstMiniFatSec);
+      const mfDv = new DataView(miniFatBytes.buffer, miniFatBytes.byteOffset, miniFatBytes.byteLength);
+      const out = new Uint8Array(wbEntry.size);
+      let s = wbEntry.startSec;
+      let pos = 0;
+      const seen = new Set();
+      while (s <= MAXREGSECT && !seen.has(s) && pos < wbEntry.size) {
+        seen.add(s);
+        const start = s * MINI_SECTOR;
+        const n = Math.min(MINI_SECTOR, wbEntry.size - pos);
+        if (start < miniStream.length) {
+          out.set(miniStream.subarray(start, Math.min(miniStream.length, start + n)), pos);
+        }
+        pos += n;
+        s = (s * 4 + 4 <= miniFatBytes.length) ? mfDv.getUint32(s * 4, true) : ENDOFCHAIN;
+      }
+      return out;
     }
 
-    /* Footer Sheet Tabs + Live Range Aggregations */
-    .sheet-footer {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 4px 10px;
-      background: #f9fbfd;
-      border-top: 1px solid #e0e0e0;
-      flex-shrink: 0;
+    return readChain(wbEntry.startSec, wbEntry.size);
+  }
+
+  // --- BIFF8 Value & Record Decoders ---
+  function decodeRK(rk) {
+    const isDiv100 = (rk & 1) !== 0;
+    const isInt = (rk & 2) !== 0;
+    let val;
+    if (isInt) {
+      val = rk >> 2;
+    } else {
+      const buf = new ArrayBuffer(8);
+      const dv = new DataView(buf);
+      dv.setUint32(0, 0, true);
+      dv.setUint32(4, rk & 0xfffffffc, true);
+      val = dv.getFloat64(0, true);
     }
-    .tabs-scroll {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      overflow-x: auto;
-      flex: 1;
-    }
-    .add-sheet-btn {
-      width: 28px;
-      height: 28px;
-      border-radius: 50%;
-      border: none;
-      background: transparent;
-      color: #444746;
-      font-size: 18px;
-      font-weight: 600;
-      cursor: pointer;
-      flex-shrink: 0;
-    }
-    .add-sheet-btn:hover { background: #e8eaed; }
-    .stab {
-      padding: 5px 12px;
-      border-radius: 6px;
-      border: none;
-      background: transparent;
-      color: #444746;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-    .stab:hover { background: #e8eaed; }
-    .stab.active {
-      background: #e8f0fe;
-      color: #1967d2;
-    }
-    .status-summary {
-      font-size: 11px;
-      font-weight: 600;
-      color: #188038;
-      background: #e6f4ea;
-      padding: 3px 8px;
-      border-radius: 6px;
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-    .toast-msg {
-      font-size: 11px;
-      font-weight: 600;
-      color: #1a73e8;
-      white-space: nowrap;
+    return isDiv100 ? val / 100 : val;
+  }
+
+  function decodeBoolErr(val, isErr) {
+    if (isErr) return ERR_MAP[val] || "#ERR!";
+    return val ? "TRUE" : "FALSE";
+  }
+
+  function parseBIFF8(stream) {
+    const dv = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
+    const sheets = [];
+    const sheetByOffset = new Map();
+    const sst = [];
+    let activeSheet = null;
+    let inGlobals = true;
+    let pendingFormulaCell = null; // For FORMULA followed by STRING (0x0207)
+
+    let off = 0;
+    while (off + 4 <= stream.length) {
+      const recType = dv.getUint16(off, true);
+      const recLen = dv.getUint16(off + 2, true);
+      const dataStart = off + 4;
+      const dataEnd = dataStart + recLen;
+      if (dataEnd > stream.length) break;
+
+      if (recType === 0x0809 && recLen >= 4) { // BOF
+        pendingFormulaCell = null;
+        const substream = dv.getUint16(dataStart + 2, true);
+        if (substream === 0x0005) {
+          inGlobals = true;
+          activeSheet = null;
+        } else if (substream === 0x0010) {
+          inGlobals = false;
+          activeSheet = sheetByOffset.get(off);
+          if (!activeSheet) {
+            activeSheet = { title: `Sheet${sheets.length + 1}`, cells: {} };
+            sheets.push(activeSheet);
+          }
+        } else {
+          inGlobals = false;
+          activeSheet = null;
+        }
+      } else if (recType === 0x0085 && inGlobals && recLen >= 8) { // BOUNDSHEET
+        const bofOff = dv.getUint32(dataStart, true);
+        const nameLen = stream[dataStart + 6];
+        const is16 = (stream[dataStart + 7] & 1) !== 0;
+        const title = decodeBiffChars(stream, dataStart + 8, nameLen, is16) || `Sheet${sheets.length + 1}`;
+        const sh = { title, cells: {} };
+        sheets.push(sh);
+        sheetByOffset.set(bofOff, sh);
+      } else if (recType === 0x00fc && inGlobals && recLen >= 8) { // SST + CONTINUE
+        const total = dv.getUint32(dataStart + 4, true);
+        let p = dataStart + 8;
+        let curEnd = dataEnd;
+        let nextOff = dataEnd;
+
+        const jumpContinue = (readEncodingByte) => {
+          if (nextOff + 4 <= stream.length && dv.getUint16(nextOff, true) === 0x003c) {
+            const cLen = dv.getUint16(nextOff + 2, true);
+            p = nextOff + 4;
+            curEnd = p + cLen;
+            nextOff = curEnd;
+            if (readEncodingByte && p < curEnd) {
+              const flag = stream[p];
+              p += 1;
+              return (flag & 1) !== 0;
+            }
+            return null;
+          }
+          return null;
+        };
+
+        const skipBytes = (n) => {
+          let rem = n;
+          while (rem > 0) {
+            if (p >= curEnd) {
+              if (nextOff + 4 <= stream.length && dv.getUint16(nextOff, true) === 0x003c) {
+                jumpContinue(false);
+              } else break;
+            }
+            const take = Math.min(rem, curEnd - p);
+            p += take;
+            rem -= take;
+          }
+        };
+
+        for (let i = 0; i < total; i++) {
+          if (p + 3 > curEnd) {
+            const res = jumpContinue(false);
+            if (res === null && p + 3 > curEnd) break;
+          }
+          const charCount = dv.getUint16(p, true);
+          const flags = stream[p + 2];
+          p += 3;
+
+          let is16 = (flags & 0x01) !== 0;
+          const hasExt = (flags & 0x04) !== 0;
+          const hasRich = (flags & 0x08) !== 0;
+
+          let richRuns = 0;
+          let extSize = 0;
+          if (hasRich && p + 2 <= curEnd) {
+            richRuns = dv.getUint16(p, true);
+            p += 2;
+          }
+          if (hasExt && p + 4 <= curEnd) {
+            extSize = dv.getUint32(p, true);
+            p += 4;
+          }
+
+          let str = "";
+          let rem = charCount;
+          while (rem > 0) {
+            if (p >= curEnd) {
+              const newEnc = jumpContinue(true);
+              if (newEnc === null) break;
+              is16 = newEnc;
+            }
+            const bpc = is16 ? 2 : 1;
+            const take = Math.min(rem, Math.floor((curEnd - p) / bpc));
+            if (take <= 0) break;
+            str += decodeBiffChars(stream, p, take, is16);
+            p += take * bpc;
+            rem -= take;
+          }
+          skipBytes(richRuns * 4 + extSize);
+          sst.push(str);
+        }
+
+        off = nextOff;
+        continue;
+      } else if (activeSheet) {
+        if (recType === 0x0207 && pendingFormulaCell && recLen >= 3) { // STRING (cached formula string)
+          const len = dv.getUint16(dataStart, true);
+          const is16 = (stream[dataStart + 2] & 1) !== 0;
+          const val = decodeBiffChars(stream, dataStart + 3, len, is16);
+          if (val !== "") activeSheet.cells[`${pendingFormulaCell.r},${pendingFormulaCell.c}`] = val;
+          pendingFormulaCell = null;
+          off = dataEnd;
+          continue;
+        }
+
+        pendingFormulaCell = null;
+
+        if (recType === 0x00fd && recLen >= 10) { // LABELSST
+          const r = dv.getUint16(dataStart, true);
+          const c = dv.getUint16(dataStart + 2, true);
+          const idx = dv.getUint32(dataStart + 6, true);
+          if (sst[idx] !== undefined && sst[idx] !== "") {
+            activeSheet.cells[`${r},${c}`] = sst[idx];
+          }
+        } else if ((recType === 0x0204 || recType === 0x00d6) && recLen >= 9) { // LABEL / RSTRING
+          const r = dv.getUint16(dataStart, true);
+          const c = dv.getUint16(dataStart + 2, true);
+          const len = dv.getUint16(dataStart + 6, true);
+          const is16 = (stream[dataStart + 8] & 1) !== 0;
+          const val = decodeBiffChars(stream, dataStart + 9, len, is16);
+          if (val !== "") activeSheet.cells[`${r},${c}`] = val;
+        } else if (recType === 0x0203 && recLen >= 14) { // NUMBER
+          const r = dv.getUint16(dataStart, true);
+          const c = dv.getUint16(dataStart + 2, true);
+          activeSheet.cells[`${r},${c}`] = String(dv.getFloat64(dataStart + 6, true));
+        } else if (recType === 0x027e && recLen >= 10) { // RK
+          const r = dv.getUint16(dataStart, true);
+          const c = dv.getUint16(dataStart + 2, true);
+          activeSheet.cells[`${r},${c}`] = String(decodeRK(dv.getInt32(dataStart + 6, true)));
+        } else if (recType === 0x00bd && recLen >= 6) { // MULRK
+          const r = dv.getUint16(dataStart, true);
+          const cFirst = dv.getUint16(dataStart + 2, true);
+          const cLast = dv.getUint16(dataEnd - 2, true);
+          let p = dataStart + 4;
+          for (let c = cFirst; c <= cLast && p + 6 <= dataEnd - 2; c++, p += 6) {
+            activeSheet.cells[`${r},${c}`] = String(decodeRK(dv.getInt32(p + 2, true)));
+          }
+        } else if (recType === 0x0205 && recLen >= 8) { // BOOLERR
+          const r = dv.getUint16(dataStart, true);
+          const c = dv.getUint16(dataStart + 2, true);
+          activeSheet.cells[`${r},${c}`] = decodeBoolErr(stream[dataStart + 6], stream[dataStart + 7] !== 0);
+        } else if (recType === 0x0006 && recLen >= 14) { // FORMULA cached value
+          const r = dv.getUint16(dataStart, true);
+          const c = dv.getUint16(dataStart + 2, true);
+          const marker = dv.getUint16(dataStart + 12, true);
+          if (marker !== 0xffff) {
+            const num = dv.getFloat64(dataStart + 6, true);
+            if (isFinite(num)) activeSheet.cells[`${r},${c}`] = String(num);
+          } else {
+            const fType = stream[dataStart + 6];
+            if (fType === 0x00) {
+              pendingFormulaCell = { r, c }; // Next record is STRING (0x0207)
+            } else if (fType === 0x01) {
+              activeSheet.cells[`${r},${c}`] = decodeBoolErr(stream[dataStart + 8], false);
+            } else if (fType === 0x02) {
+              activeSheet.cells[`${r},${c}`] = decodeBoolErr(stream[dataStart + 8], true);
+            }
+          }
+        }
+      }
+
+      off = dataEnd;
     }
 
-    /* Dedicated Bottom Toolbar Slider */
-    .toolbar-slider-bar {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 4px 12px;
-      background: #e8eaed;
-      border-top: 1px solid #dadce0;
-      flex-shrink: 0;
+    return sheets.filter(Boolean);
+  }
+
+  // --- BIFF8 + CFBF Writer ---
+  function makeRec(type, payload) {
+    const out = new Uint8Array(4 + payload.length);
+    const dv = new DataView(out.buffer);
+    dv.setUint16(0, type, true);
+    dv.setUint16(2, payload.length, true);
+    out.set(payload, 4);
+    return out;
+  }
+
+  function makeBOF(substream) {
+    const b = new Uint8Array(16);
+    const dv = new DataView(b.buffer);
+    dv.setUint16(0, 0x0600, true); // BIFF8
+    dv.setUint16(2, substream, true);
+    return makeRec(0x0809, b);
+  }
+
+  function buildBIFF8(sheets, evalCell) {
+    const sheetStreams = sheets.map((s) => {
+      const recs = [makeBOF(0x0010)];
+      for (const key of Object.keys(s.cells)) {
+        const [r, c] = key.split(",").map(Number);
+        const val = evalCell(s, r, c);
+        if (val === "" || val === undefined) continue;
+
+        if (typeof val === "number" && isFinite(val)) {
+          const p = new Uint8Array(14);
+          const dv = new DataView(p.buffer);
+          dv.setUint16(0, r, true);
+          dv.setUint16(2, c, true);
+          dv.setUint16(4, 0, true);
+          dv.setFloat64(6, val, true);
+          recs.push(makeRec(0x0203, p)); // NUMBER
+        } else {
+          const text = String(val).slice(0, 32767);
+          const strBytes = encodeUtf16LE(text);
+          const p = new Uint8Array(9 + strBytes.length);
+          const dv = new DataView(p.buffer);
+          dv.setUint16(0, r, true);
+          dv.setUint16(2, c, true);
+          dv.setUint16(4, 0, true);
+          dv.setUint16(6, text.length, true);
+          p[8] = 1; // UTF-16LE
+          p.set(strBytes, 9);
+          recs.push(makeRec(0x0204, p)); // LABEL
+        }
+      }
+      recs.push(makeRec(0x000a, new Uint8Array(0))); // EOF
+      return concatBytes(recs);
+    });
+
+    const globalsHead = makeBOF(0x0005);
+    const gEof = makeRec(0x000a, new Uint8Array(0));
+    let gLen = globalsHead.length;
+
+    const bsRecs = sheets.map((s) => {
+      const title = s.title.slice(0, 31) || "Sheet";
+      const nameB = encodeUtf16LE(title);
+      const p = new Uint8Array(8 + nameB.length);
+      p[6] = title.length;
+      p[7] = 1; // UTF-16LE
+      p.set(nameB, 8);
+      const rec = makeRec(0x0085, p);
+      gLen += rec.length;
+      return rec;
+    });
+    gLen += gEof.length;
+
+    let cursor = gLen;
+    sheetStreams.forEach((ss, i) => {
+      const dv = new DataView(bsRecs[i].buffer);
+      dv.setUint32(4, cursor, true);
+      cursor += ss.length;
+    });
+
+    const wbStream = concatBytes([globalsHead, ...bsRecs, gEof, ...sheetStreams]);
+    return wrapInCFBF(wbStream);
+  }
+
+  function wrapInCFBF(wbStream) {
+    // Keep Workbook >= 4096 bytes so it stays in the regular FAT chain (never mini-stream)
+    const wbPadLen = Math.max(4096, Math.ceil(wbStream.length / SECTOR) * SECTOR);
+    const wbSecCount = wbPadLen / SECTOR;
+    const dirSec = 0;
+    const wbStartSec = 1;
+    const fatStartSec = 1 + wbSecCount;
+    const fatSecCount = Math.ceil((fatStartSec + 1) / 128);
+    const totalSecs = fatStartSec + fatSecCount;
+
+    const out = new Uint8Array((1 + totalSecs) * SECTOR);
+    const dv = new DataView(out.buffer);
+
+    // CFBF Header
+    dv.setUint32(0, 0xe011cfd0, true);
+    dv.setUint32(4, 0xe11ab1a1, true);
+    dv.setUint16(24, 0x003e, true);
+    dv.setUint16(26, 0x0003, true); // v3 (512-byte sectors)
+    dv.setUint16(28, 0xfffe, true);
+    dv.setUint16(30, 9, true);      // 2^9 = 512
+    dv.setUint16(32, 6, true);      // 2^6 = 64
+    dv.setUint32(44, fatSecCount, true);
+    dv.setUint32(48, dirSec, true);
+    dv.setUint32(56, 4096, true);
+    dv.setUint32(60, ENDOFCHAIN, true);
+    dv.setUint32(68, ENDOFCHAIN, true);
+
+    for (let i = 0; i < 109; i++) {
+      dv.setUint32(76 + i * 4, i < fatSecCount ? fatStartSec + i : FREESECT, true);
     }
-    .slider-label {
-      font-size: 11px;
-      font-weight: 700;
-      color: #5f6368;
-      user-select: none;
-      white-space: nowrap;
-    }
-    .toolbar-slider {
-      flex: 1;
-      height: 18px;
-      accent-color: #1a73e8;
-      cursor: ew-resize;
-    }
 
-    /* Mobile & Desktop Shortcut Bar */
-    .shortcut-bar {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 6px 8px;
-      background: #f1f3f4;
-      border-top: 1px solid #dadce0;
-      overflow-x: auto;
-      -webkit-overflow-scrolling: touch;
-      flex-shrink: 0;
+    // Directory (Sector 0)
+    const dirOff = (1 + dirSec) * SECTOR;
+    const writeDirName = (off, name) => {
+      const b = encodeUtf16LE(name);
+      out.set(b, off);
+      dv.setUint16(off + 64, b.length + 2, true);
+    };
+
+    // Root Entry
+    writeDirName(dirOff, "Root Entry");
+    out[dirOff + 66] = 5;
+    out[dirOff + 67] = 1;
+    dv.setUint32(dirOff + 68, FREESECT, true);
+    dv.setUint32(dirOff + 72, FREESECT, true);
+    dv.setUint32(dirOff + 76, 1, true);
+    dv.setUint32(dirOff + 116, ENDOFCHAIN, true);
+    dv.setUint32(dirOff + 120, 0, true);
+
+    // Workbook Entry
+    const wbDir = dirOff + 128;
+    writeDirName(wbDir, "Workbook");
+    out[wbDir + 66] = 2;
+    out[wbDir + 67] = 1;
+    dv.setUint32(wbDir + 68, FREESECT, true);
+    dv.setUint32(wbDir + 72, FREESECT, true);
+    dv.setUint32(wbDir + 76, FREESECT, true);
+    dv.setUint32(wbDir + 116, wbStartSec, true);
+    dv.setUint32(wbDir + 120, wbStream.length, true);
+
+    // Workbook Stream Data
+    out.set(wbStream, (1 + wbStartSec) * SECTOR);
+
+    // FAT Sectors
+    const fatOff = (1 + fatStartSec) * SECTOR;
+    for (let i = 0; i < fatSecCount * 128; i++) {
+      dv.setUint32(fatOff + i * 4, FREESECT, true);
     }
-    .skey {
-      flex: 0 0 auto;
-      padding: 7px 11px;
-      border-radius: 8px;
-      border: 1px solid #dadce0;
-      background: #ffffff;
-      color: #1f1f1f;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      user-select: none;
-      box-shadow: 0 1px 1px rgba(0, 0, 0, 0.06);
-      -webkit-tap-highlight-color: transparent;
+    dv.setUint32(fatOff + dirSec * 4, ENDOFCHAIN, true);
+    for (let i = 0; i < wbSecCount; i++) {
+      dv.setUint32(fatOff + (wbStartSec + i) * 4, i === wbSecCount - 1 ? ENDOFCHAIN : wbStartSec + i + 1, true);
     }
-    .skey:active { background: #e8eaed; }
-    .skey.armed {
-      background: #1a73e8;
-      border-color: #1a73e8;
-      color: #ffffff;
-    }
-    .skey.locked {
-      background: #174ea6;
-      border-color: #174ea6;
-      color: #ffffff;
-      text-decoration: underline;
-    }
-    .hidden-trap {
-      position: fixed;
-      left: -9999px;
-      top: 0;
-      width: 1px;
-      height: 1px;
-      opacity: 0;
+    for (let i = 0; i < fatSecCount; i++) {
+      dv.setUint32(fatOff + (fatStartSec + i) * 4, FATSECT, true);
     }
 
-    /* Storage Full Overlay Popup */
-    .storage-modal-backdrop {
-      position: fixed;
-      inset: 0;
-      background: rgba(0, 0, 0, 0.45);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      z-index: 9999;
-      padding: 16px;
+    return out;
+  }
+
+  return {
+    read(uint8) {
+      return parseBIFF8(readWorkbookStream(uint8));
+    },
+    write(sheets, evalCell) {
+      return buildBIFF8(sheets, evalCell);
     }
-    .storage-modal-backdrop.open { display: flex; }
-    .storage-modal {
-      background: #ffffff;
-      border-radius: 12px;
-      max-width: 340px;
-      width: 100%;
-      padding: 18px 20px;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
-      text-align: center;
-    }
-    .storage-modal h3 {
-      font-size: 15px;
-      color: #c5221f;
-      margin-bottom: 8px;
-    }
-    .storage-modal p {
-      font-size: 12.5px;
-      color: #444746;
-      line-height: 1.45;
-      margin-bottom: 14px;
-    }
-  </style>
-</head>
-<body>
-
-  <!-- Top Bar: Sheet Title + Docs Link & Tiny Memory Usage Below It -->
-  <header class="app-header">
-    <input type="text" id="bookName" class="book-title" value="Untitled spreadsheet" aria-label="Spreadsheet title">
-    <div class="header-right-stack">
-      <a class="pill-btn docs-btn" id="docsLink" href="docs.html" title="Open shortcuts & usage guide">Docs</a>
-      <span class="ram-pill" id="memBadge">0 KB / 1.5 MB</span>
-    </div>
-  </header>
-
-  <!-- Action Buttons Row Below Top Bar -->
-  <div class="action-bar">
-    <div class="header-actions">
-      <label class="pill-btn" style="cursor:pointer;" title="Upload Spreadsheet (.XLSX, .XLSM, .XLS, .XML, .ODS, .CSV, .TSV, .JSON, .HTML, .TXT)">
-        Upload
-        <input type="file" id="uploadInput" accept=".xlsx,.xlsm,.xls,.xml,.csv,.tsv,.txt,.ods,.json,.html,.htm,text/csv,text/tab-separated-values,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.oasis.opendocument.spreadsheet" hidden>
-      </label>
-      <button type="button" class="pill-btn primary" id="dlXlsxBtn" title="Download .XLSX (Ctrl+S)">.XLSX</button>
-      <button type="button" class="pill-btn" id="dlXlsBtn" title="Download binary .XLS (Excel 97-2003)">.XLS</button>
-      <button type="button" class="pill-btn" id="dlXmlBtn" title="Download .XML (SpreadsheetML)">.XML</button>
-      <button type="button" class="pill-btn" id="dlOdsBtn" title="Download .ODS (LibreOffice)">.ODS</button>
-      <button type="button" class="pill-btn" id="dlCsvBtn" title="Download active sheet as .CSV">.CSV</button>
-      <button type="button" class="pill-btn" id="dlTsvBtn" title="Download active sheet as .TSV">.TSV</button>
-      <button type="button" class="pill-btn" id="dlJsonBtn" title="Download active sheet as .JSON">.JSON</button>
-      <button type="button" class="pill-btn" id="dlHtmlBtn" title="Download active sheet as .HTML table">.HTML</button>
-    </div>
-  </div>
-
-  <!-- Formatting & Sheet Ribbon -->
-  <div class="ribbon">
-    <button type="button" class="rbtn" id="undoBtn" title="Undo (Ctrl+Z)">↶ Undo</button>
-    <button type="button" class="rbtn" id="redoBtn" title="Redo (Ctrl+Y)">↷ Redo</button>
-    <div class="rsep"></div>
-    <button type="button" class="rbtn" id="boldBtn" title="Bold (Ctrl+B)"><strong>B</strong></button>
-    <button type="button" class="rbtn" id="alignBtn" title="Cycle Alignment">Align</button>
-    <div class="rsep"></div>
-    <button type="button" class="rbtn" id="addRowBtn">+10 Rows</button>
-    <button type="button" class="rbtn" id="addColBtn">+4 Cols</button>
-    <div class="rsep"></div>
-    <button type="button" class="rbtn" id="renameSheetBtn">Rename Tab</button>
-    <button type="button" class="rbtn" id="delSheetBtn">Delete Tab</button>
-    <button type="button" class="rbtn" id="resetBookBtn">New</button>
-  </div>
-
-  <!-- Find Bar -->
-  <div class="findbar" id="findBar">
-    <input type="text" id="findInput" placeholder="Find in sheet...">
-    <button type="button" class="pill-btn" id="findNextBtn">Next</button>
-    <button type="button" class="pill-btn" id="closeFindBtn">Esc</button>
-  </div>
-
-  <!-- Multi-Line Formula Bar -->
-  <div class="formulabar">
-    <button type="button" class="name-box" id="cellRef" title="Tap to type range (e.g. A1:C5, 2:6, B:D)">A1</button>
-    <span class="fx-icon">fx</span>
-    <textarea class="fx-input" id="fxInput" rows="1" placeholder="Value or formula (Ctrl+Enter for new line)"></textarea>
-  </div>
-
-  <!-- Spreadsheet Grid -->
-  <main class="grid-viewport" id="gridWrap">
-    <div class="grid-stage" id="gridStage">
-      <table class="sheet-grid" id="sheetTable">
-        <colgroup id="gridColGroup"></colgroup>
-        <thead id="gridHead"></thead>
-        <tbody id="gridBody"></tbody>
-      </table>
-      <div class="sel-overlay single" id="selOverlay">
-        <div class="range-handle" id="rangeHandle" title="Drag to select multiple cells"></div>
-      </div>
-      <textarea id="cellEditor" class="floating-editor" rows="1" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done"></textarea>
-    </div>
-  </main>
-
-  <!-- Sheet Tabs & Live Calculations -->
-  <div class="sheet-footer">
-    <div class="tabs-scroll" id="sheetTabs"></div>
-    <span class="toast-msg" id="toast"></span>
-    <span class="status-summary" id="statusCalc">A1</span>
-  </div>
-
-  <!-- Dedicated Bottom Toolbar Slider -->
-  <div class="toolbar-slider-bar" id="sliderBar">
-    <span class="slider-label">⇄ Slide Bar</span>
-    <input type="range" id="toolbarSlider" class="toolbar-slider" min="0" max="100" value="0" aria-label="Scroll bottom toolbar">
-  </div>
-
-  <!-- Mobile & Desktop Shortcut Bar -->
-  <div class="shortcut-bar" id="shortcutBar" role="toolbar" aria-label="Shortcut keys">
-    <button type="button" class="skey" id="vCtrl">Ctrl</button>
-    <button type="button" class="skey" id="vEsc">Esc</button>
-    <button type="button" class="skey" id="vNewLine" title="Insert New Line inside cell (Ctrl+Enter)">↵ Line</button>
-    <button type="button" class="skey" id="vRange" title="Drag across cells/rows to select">Range</button>
-    <button type="button" class="skey" id="vSelectBox" title="Enter range like A1:C5 or 2:6">Select A1:B2</button>
-    <button type="button" class="skey" id="vCopy" title="Copy to mobile clipboard (Ctrl+C)">Copy</button>
-    <button type="button" class="skey" id="vPaste" title="Paste (Ctrl+V)">Paste</button>
-    <button type="button" class="skey" id="vFillD" title="Fill Down (Ctrl+D)">Fill ↓</button>
-    <button type="button" class="skey" id="vFillR" title="Fill Right (Ctrl+R)">Fill →</button>
-    <button type="button" class="skey" id="vAll" title="Select all cells (Ctrl+A)">Select All</button>
-    <button type="button" class="skey" id="vEdit" title="Edit active cell (F2)">Edit</button>
-    <button type="button" class="skey" id="vEq">=</button>
-    <button type="button" class="skey" id="vFind" title="Find (Ctrl+F)">Find</button>
-    <button type="button" class="skey" id="vDel" title="Clear selection">Clear</button>
-  </div>
-
-  <input type="text" id="mobileCtrlTrap" class="hidden-trap" aria-hidden="true" autocomplete="off">
-
-  <!-- Storage Full Overlay Popup -->
-  <div class="storage-modal-backdrop" id="storageModal" role="alertdialog" aria-modal="true" aria-labelledby="storageModalTitle">
-    <div class="storage-modal">
-      <h3 id="storageModalTitle">Session Storage Full</h3>
-      <p id="storageModalMsg">The 1.5 MB session storage limit has been reached. Download your spreadsheet (.XLSX / .CSV) or clear unused cells/sheets to free space.</p>
-      <button type="button" class="pill-btn primary" id="closeStorageModal">OK</button>
-    </div>
-  </div>
-
-  <!-- Segmented JS Modules (Root Directory) -->
-  <script src="sheet-engine.js"></script>
-  <script src="xls-biff8.js"></script>
-  <script src="sheet-io.js"></script>
-  <script src="sheet-ui.js"></script>
-</body>
-</html>
+  };
+})();

@@ -1,4 +1,5 @@
 
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -19,17 +20,20 @@
       font-size: 13px;
     }
 
-    /* Top Bar — Sheet Title Only */
+    /* Top Bar — Sheet Title + Stacked Docs & Tiny Memory Text (Top Right) */
     .app-header {
       display: flex;
       align-items: center;
-      padding: 8px 12px 6px 12px;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 12px 4px 12px;
       background: #ffffff;
       border-bottom: 1px solid #e8eaed;
       flex-shrink: 0;
     }
     .book-title {
-      width: 100%;
+      flex: 1;
+      min-width: 0;
       font-size: 16px;
       font-weight: 600;
       color: #1f1f1f;
@@ -44,12 +48,19 @@
       border-color: #1a73e8;
       background: #f8fafd;
     }
+    .header-right-stack {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 2px;
+      flex-shrink: 0;
+    }
 
     /* Action Bar Below Top Bar */
     .action-bar {
       display: flex;
       align-items: center;
-      justify-content: space-between;
+      justify-content: flex-start;
       gap: 8px;
       padding: 6px 12px;
       background: #f9fbfd;
@@ -76,6 +87,7 @@
       text-decoration: none;
       cursor: pointer;
       white-space: nowrap;
+      flex-shrink: 0;
     }
     .pill-btn:hover { background: #f1f3f4; }
     .pill-btn.primary {
@@ -85,25 +97,28 @@
     }
     .pill-btn.primary:hover { background: #1557b0; }
     .pill-btn.docs-btn {
+      padding: 4px 10px;
+      font-size: 11px;
       background: #e8f0fe;
       border-color: #c2d7fa;
       color: #174ea6;
     }
     .pill-btn.docs-btn:hover { background: #d2e3fc; }
 
+    /* Ultra-Small Storage Usage Text Directly Below Docs */
     .ram-pill {
-      font-size: 11px;
+      font-size: 8.5px;
       font-weight: 600;
+      line-height: 1;
+      letter-spacing: 0.2px;
       color: #137333;
-      background: #e6f4ea;
-      padding: 4px 9px;
-      border-radius: 99px;
+      background: transparent;
+      padding: 0 2px;
       white-space: nowrap;
       flex-shrink: 0;
     }
     .ram-pill.warn {
       color: #c5221f;
-      background: #fce8e6;
     }
 
     /* Ribbon Toolbar */
@@ -543,31 +558,68 @@
       height: 1px;
       opacity: 0;
     }
+
+    /* Storage Full Overlay Popup */
+    .storage-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.45);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 9999;
+      padding: 16px;
+    }
+    .storage-modal-backdrop.open { display: flex; }
+    .storage-modal {
+      background: #ffffff;
+      border-radius: 12px;
+      max-width: 340px;
+      width: 100%;
+      padding: 18px 20px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+      text-align: center;
+    }
+    .storage-modal h3 {
+      font-size: 15px;
+      color: #c5221f;
+      margin-bottom: 8px;
+    }
+    .storage-modal p {
+      font-size: 12.5px;
+      color: #444746;
+      line-height: 1.45;
+      margin-bottom: 14px;
+    }
   </style>
 </head>
 <body>
 
-  <!-- Top Bar: Strictly Sheet Title Only -->
+  <!-- Top Bar: Sheet Title + Docs Link & Tiny Memory Usage Below It -->
   <header class="app-header">
     <input type="text" id="bookName" class="book-title" value="Untitled spreadsheet" aria-label="Spreadsheet title">
+    <div class="header-right-stack">
+      <a class="pill-btn docs-btn" id="docsLink" href="docs.html" title="Open shortcuts & usage guide">Docs</a>
+      <span class="ram-pill" id="memBadge">0 KB / 1.5 MB</span>
+    </div>
   </header>
 
   <!-- Action Buttons Row Below Top Bar -->
   <div class="action-bar">
     <div class="header-actions">
-      <label class="pill-btn" style="cursor:pointer;" title="Upload Spreadsheet (.XLSX, .ODS, .CSV, .TSV, .JSON, .HTML, .TXT)">
+      <label class="pill-btn" style="cursor:pointer;" title="Upload Spreadsheet (.XLSX, .XLSM, .XLS, .XML, .ODS, .CSV, .TSV, .JSON, .HTML, .TXT)">
         Upload
-        <input type="file" id="uploadInput" accept=".xlsx,.csv,.tsv,.txt,.ods,.json,.xml,.html,.htm,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.oasis.opendocument.spreadsheet" hidden>
+        <input type="file" id="uploadInput" accept=".xlsx,.xlsm,.xls,.xml,.csv,.tsv,.txt,.ods,.json,.html,.htm,text/csv,text/tab-separated-values,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.oasis.opendocument.spreadsheet" hidden>
       </label>
       <button type="button" class="pill-btn primary" id="dlXlsxBtn" title="Download .XLSX (Ctrl+S)">.XLSX</button>
+      <button type="button" class="pill-btn" id="dlXlsBtn" title="Download binary .XLS (Excel 97-2003)">.XLS</button>
+      <button type="button" class="pill-btn" id="dlXmlBtn" title="Download .XML (SpreadsheetML)">.XML</button>
+      <button type="button" class="pill-btn" id="dlOdsBtn" title="Download .ODS (LibreOffice)">.ODS</button>
       <button type="button" class="pill-btn" id="dlCsvBtn" title="Download active sheet as .CSV">.CSV</button>
       <button type="button" class="pill-btn" id="dlTsvBtn" title="Download active sheet as .TSV">.TSV</button>
-      <button type="button" class="pill-btn" id="dlOdsBtn" title="Download as .ODS (LibreOffice / OpenDocument)">.ODS</button>
       <button type="button" class="pill-btn" id="dlJsonBtn" title="Download active sheet as .JSON">.JSON</button>
       <button type="button" class="pill-btn" id="dlHtmlBtn" title="Download active sheet as .HTML table">.HTML</button>
-      <a class="pill-btn docs-btn" id="docsLink" href="docs.html" title="Open shortcuts & usage guide">Docs</a>
     </div>
-    <span class="ram-pill" id="memBadge">0 KB / 1.5 MB</span>
   </div>
 
   <!-- Formatting & Sheet Ribbon -->
@@ -648,8 +700,18 @@
 
   <input type="text" id="mobileCtrlTrap" class="hidden-trap" aria-hidden="true" autocomplete="off">
 
+  <!-- Storage Full Overlay Popup -->
+  <div class="storage-modal-backdrop" id="storageModal" role="alertdialog" aria-modal="true" aria-labelledby="storageModalTitle">
+    <div class="storage-modal">
+      <h3 id="storageModalTitle">Session Storage Full</h3>
+      <p id="storageModalMsg">The 1.5 MB session storage limit has been reached. Download your spreadsheet (.XLSX / .CSV) or clear unused cells/sheets to free space.</p>
+      <button type="button" class="pill-btn primary" id="closeStorageModal">OK</button>
+    </div>
+  </div>
+
   <!-- Segmented JS Modules (Root Directory) -->
   <script src="sheet-engine.js"></script>
+  <script src="xls-biff8.js"></script>
   <script src="sheet-io.js"></script>
   <script src="sheet-ui.js"></script>
 </body>

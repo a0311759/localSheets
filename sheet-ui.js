@@ -1,9 +1,10 @@
 
+
 /* Segment 3: Multi-Line Editor (Ctrl+Enter New Line), Row/Col Resizers & 60fps Touch Selection */
 (() => {
   const app = window.GridApp;
   const {
-    SESSION_KEY, MAX_ROWS, MAX_COLS,
+    SESSION_KEY,
     MIN_COL_WIDTH, MAX_COL_WIDTH, MIN_ROW_HEIGHT, MAX_ROW_HEIGHT,
     state, colToLetter, coordToRef, parseRangeStr, getNormRange,
     getActiveSheet, getColWidth, getRowHeight,
@@ -1169,9 +1170,9 @@
     switch (key) {
       case "d": fillDown(); return true;
       case "r": fillRight(); return true;
-      case "c": commitCellEditor(); app.copySelection(); return true;
-      case "v": commitCellEditor(); app.pasteClipboard(); return true;
-      case "s": commitCellEditor(); app.exportXlsx(); return true;
+      case "c": commitCellEditor(); app.copySelection && app.copySelection(); return true;
+      case "v": commitCellEditor(); app.pasteClipboard && app.pasteClipboard(); return true;
+      case "s": commitCellEditor(); app.exportXlsx && app.exportXlsx(); return true;
       case "f": toggleFind(); return true;
       case "z": commitCellEditor(); undo(); return true;
       case "y": commitCellEditor(); redo(); return true;

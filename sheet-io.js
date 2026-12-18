@@ -1,5 +1,4 @@
 
-
 /* Segment 2: Multi-Line Safe Clipboard Copy/Paste + Offline .XLSX / .XLSM / .XLS / .XML / .ODS / .CSV / .TSV / .JSON / .HTML Import & Export */
 (() => {
   const app = window.GridApp;
